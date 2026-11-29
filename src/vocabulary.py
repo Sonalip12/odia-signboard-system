@@ -31,10 +31,39 @@ SIGNBOARD_VOCAB = [
 ]
 
 
-def translate(odia_text: str) -> str:
-    """Dictionary lookup translation; returns a fallback message if the
-    recognized text doesn't exactly match a known vocabulary entry
-    (common when OCR is imperfect on degraded images)."""
+def translate_online(odia_text: str, timeout: float = 15.0):
+    """Optional online fallback using Google Translate (via the
+    `deep-translator` package). Returns the English text, or None if the
+    package is missing, there is no internet, or the service fails, so the
+    caller can fall back safely."""
+    try:
+        from deep_translator import GoogleTranslator
+    except ImportError:
+        return None
+
+    import concurrent.futures
+
+    def _call():
+        return GoogleTranslator(source="or", target="en").translate(odia_text[:4500])
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+            out = ex.submit(_call).result(timeout=timeout)
+    except Exception:
+        return None
+    out = (out or "").strip()
+    return out or None
+
+
+def translate(odia_text: str, online_fallback: bool = False) -> str:
+    """Translate recognised Odia text to English.
+
+    Order of attempts:
+      1. exact dictionary match
+      2. close dictionary match (approximate)
+      3. online machine translation, only if online_fallback=True
+      4. otherwise: "Translation unavailable"
+    """
     mapping = {o: e for o, e in SIGNBOARD_VOCAB}
     if odia_text in mapping:
         return mapping[odia_text]
@@ -46,4 +75,11 @@ def translate(odia_text: str) -> str:
             best, best_score = e, score
     if best and best_score >= max(2, len(odia_text) // 3):
         return f"{best} (approximate match)"
+
+    if online_fallback:
+        online = translate_online(odia_text)
+        if online:
+            return f"{online} (machine translation, may contain errors)"
+        return "Translation unavailable (not in dictionary and online translation failed)"
+
     return "Translation unavailable (text not recognized confidently)"

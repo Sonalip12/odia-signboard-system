@@ -20,7 +20,8 @@ from ocr_module import recognize, is_low_confidence
 from vocabulary import translate
 
 
-def run_pipeline(image_path, save_restored=None, do_perspective=True):
+def run_pipeline(image_path, save_restored=None, do_perspective=True,
+                 online_fallback=False):
     img = cv2.imread(image_path)
     if img is None:
         raise FileNotFoundError(f"Could not read image: {image_path}")
@@ -34,7 +35,7 @@ def run_pipeline(image_path, save_restored=None, do_perspective=True):
     confidence = ocr_result["confidence"]
     low_conf = is_low_confidence(ocr_result)
 
-    translation = translate(recognized_text) if recognized_text else \
+    translation = translate(recognized_text, online_fallback=online_fallback) if recognized_text else \
         "Translation unavailable (no text recognized)"
 
     return {
@@ -51,10 +52,13 @@ if __name__ == "__main__":
     parser.add_argument("--image", required=True)
     parser.add_argument("--save_restored", default=None)
     parser.add_argument("--no_perspective", action="store_true")
+    parser.add_argument("--online", action="store_true",
+                        help="use online machine translation for text not in the dictionary")
     args = parser.parse_args()
 
     result = run_pipeline(
-        args.image, args.save_restored, do_perspective=not args.no_perspective
+        args.image, args.save_restored, do_perspective=not args.no_perspective,
+        online_fallback=args.online
     )
     print("\n--- Signboard Recognition Result ---")
     for k, v in result.items():
