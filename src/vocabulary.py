@@ -60,20 +60,22 @@ def translate(odia_text: str, online_fallback: bool = False) -> str:
 
     Order of attempts:
       1. exact dictionary match
-      2. close dictionary match (approximate)
+      2. close dictionary match (whole-string similarity >= 0.6)
       3. online machine translation, only if online_fallback=True
       4. otherwise: "Translation unavailable"
     """
     mapping = {o: e for o, e in SIGNBOARD_VOCAB}
     if odia_text in mapping:
         return mapping[odia_text]
-    # fuzzy fallback: closest match by character overlap
-    best, best_score = None, 0
+    # close match: similarity of the whole string (not just shared characters),
+    # so long unrelated text is never mistaken for a short vocabulary phrase.
+    import difflib
+    best, best_ratio = None, 0.0
     for o, e in SIGNBOARD_VOCAB:
-        score = len(set(odia_text) & set(o))
-        if score > best_score:
-            best, best_score = e, score
-    if best and best_score >= max(2, len(odia_text) // 3):
+        ratio = difflib.SequenceMatcher(None, odia_text, o).ratio()
+        if ratio > best_ratio:
+            best, best_ratio = e, ratio
+    if best and best_ratio >= 0.6:
         return f"{best} (approximate match)"
 
     if online_fallback:
