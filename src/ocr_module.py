@@ -21,9 +21,9 @@ def _preprocess_for_ocr(img_bgr):
     return gray
 
 
-def _run_tesseract(proc, lang):
+def _run_tesseract(proc, lang, psm=7):
     data = pytesseract.image_to_data(
-        proc, lang=lang, config="--psm 7", output_type=Output.DICT
+        proc, lang=lang, config=f"--psm {psm}", output_type=Output.DICT
     )
     words, confs = [], []
     for text, conf in zip(data["text"], data["conf"]):
@@ -42,19 +42,40 @@ def _has_odia_glyphs(text):
     return any("\u0B00" <= ch <= "\u0B7F" for ch in text)
 
 
+def _odia_only(word_confs, min_conf=40.0):
+    """Keep only words that contain Odia glyphs and are reasonably confident
+    (drops icon/arrow garbage like '7100' or '`\\' on real signboards)."""
+    return [(w, c) for w, c in word_confs
+            if _has_odia_glyphs(w) and c >= min_conf]
+
+
 def recognize(img_bgr, lang="ori"):
-    """Odia-first recognition (this is a regional Odia-signboard system),
-    with an English fallback for mixed-script signboards where no Odia
-    glyphs are detected at all."""
+    """Odia-first recognition with an English fallback.
+
+    Real signboards are often multi-line or contain icons, so we try several
+    Tesseract page-segmentation modes (7 = one line, 6 = text block,
+    11 = sparse text), keep only confident Odia words from each, and return
+    the candidate with the most recognised Odia text.
+    """
     proc = _preprocess_for_ocr(img_bgr)
 
-    text_ori, conf_ori, wc_ori = _run_tesseract(proc, "ori")
+    best = None  # (score, text, avg_conf, word_confs)
+    for psm in (7, 6, 11):
+        _, _, wc = _run_tesseract(proc, "ori", psm)
+        wc = _odia_only(wc)
+        if not wc:
+            continue
+        text = " ".join(w for w, _ in wc)
+        avg = float(np.mean([c for _, c in wc]))
+        score = sum(len(w) * c for w, c in wc)
+        if best is None or score > best[0]:
+            best = (score, text, avg, wc)
 
-    if _has_odia_glyphs(text_ori) and conf_ori > 0:
-        full_text, avg_conf, word_confs = text_ori, conf_ori, wc_ori
+    if best is not None:
+        _, full_text, avg_conf, word_confs = best
     else:
-        # likely an English-only or non-Odia portion of a mixed signboard
-        full_text, avg_conf, word_confs = _run_tesseract(proc, "eng")
+        # no Odia found: English fallback for English-only signboards
+        full_text, avg_conf, word_confs = _run_tesseract(proc, "eng", 7)
 
     return {
         "recognized_text": full_text,
