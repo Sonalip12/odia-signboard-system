@@ -31,7 +31,34 @@ SIGNBOARD_VOCAB = [
 ]
 
 
-LAST_ONLINE_ERROR = None   # reason the last online attempt failed (for debugging)
+LAST_ONLINE_ERROR = None    # why the last online attempt failed (debugging)
+LAST_ONLINE_ENGINE = None   # which engine produced the last translation
+
+NLLB_MODEL = "facebook/nllb-200-distilled-600M"   # supports Odia (ory_Orya)
+_NLLB_CACHE = {}
+
+
+def _split_chunks(text, limit=200):
+    """Split long text into sentence-sized pieces (Odia danda '।', '.', '?', '!')
+    because translation models work best on short inputs."""
+    import re
+    chunks, cur = [], ""
+    for p in re.split(r"(?<=[।.?!])\s+|\n+", text):
+        p = p.strip()
+        if not p:
+            continue
+        if len(cur) + len(p) + 1 <= limit:
+            cur = (cur + " " + p).strip()
+        else:
+            if cur:
+                chunks.append(cur)
+            while len(p) > limit:
+                chunks.append(p[:limit])
+                p = p[limit:]
+            cur = p
+    if cur:
+        chunks.append(cur)
+    return chunks
 
 
 def _via_deep_translator(text, timeout):
@@ -44,8 +71,7 @@ def _via_deep_translator(text, timeout):
 
 
 def _via_google_gtx(text, timeout):
-    """Direct call to Google's public web-translate endpoint (no extra
-    package needed). Used if deep-translator is missing or gets blocked."""
+    """Direct call to Google's public web-translate endpoint (no extra package)."""
     import requests
     r = requests.post(
         "https://translate.googleapis.com/translate_a/single",
@@ -58,24 +84,62 @@ def _via_google_gtx(text, timeout):
     return "".join(seg[0] for seg in data[0] if seg and seg[0])
 
 
+def _via_nllb(text, timeout=None):
+    """Neural translation with Meta's NLLB-200 model (Odia -> English).
+    Runs inside Colab itself (CPU or GPU), so it does not depend on Google
+    Translate being reachable. The first call downloads the model (~2.5 GB)."""
+    if "model" not in _NLLB_CACHE:
+        from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+        try:
+            import torch
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        except ImportError:
+            device = "cpu"
+        tok = AutoTokenizer.from_pretrained(NLLB_MODEL, src_lang="ory_Orya")
+        model = AutoModelForSeq2SeqLM.from_pretrained(NLLB_MODEL).to(device)
+        model.eval()
+        _NLLB_CACHE.update(tok=tok, model=model, device=device)
+    tok, model, device = (_NLLB_CACHE[k] for k in ("tok", "model", "device"))
+
+    outputs = []
+    chunks = _split_chunks(text)
+    for i in range(0, len(chunks), 8):                    # small batches
+        batch = tok(chunks[i:i + 8], return_tensors="pt", padding=True,
+                    truncation=True, max_length=256).to(device)
+        gen = model.generate(
+            **batch,
+            forced_bos_token_id=tok.convert_tokens_to_ids("eng_Latn"),
+            max_new_tokens=256, num_beams=4,
+        )
+        outputs += tok.batch_decode(gen, skip_special_tokens=True)
+    return " ".join(o.strip() for o in outputs)
+
+
+ONLINE_ENGINES = (
+    ("Google Translate", _via_deep_translator),
+    ("Google Translate (direct)", _via_google_gtx),
+    ("NLLB-200 neural model", _via_nllb),
+)
+
+
 def translate_online(odia_text: str, timeout: float = 15.0):
-    """Optional online fallback. Tries deep-translator first, then a direct
-    Google endpoint. Returns English text, or None if every route fails
-    (the reason is stored in LAST_ONLINE_ERROR)."""
-    global LAST_ONLINE_ERROR
-    LAST_ONLINE_ERROR = None
+    """Machine-translate Odia text, trying each engine in turn. Returns the
+    English text, or None if every engine fails (reason in LAST_ONLINE_ERROR,
+    winning engine in LAST_ONLINE_ENGINE)."""
+    global LAST_ONLINE_ERROR, LAST_ONLINE_ENGINE
+    LAST_ONLINE_ERROR = LAST_ONLINE_ENGINE = None
     text = odia_text[:4500]
     errors = []
-    for name, fn in (("deep-translator", _via_deep_translator),
-                     ("google-direct", _via_google_gtx)):
+    for name, fn in ONLINE_ENGINES:
         try:
             out = (fn(text, timeout) or "").strip()
             if out:
+                LAST_ONLINE_ENGINE = name
                 return out
             errors.append(f"{name}: empty result")
         except ImportError:
             errors.append(f"{name}: package not installed")
-        except Exception as e:  # network blocked, rate-limited, timeout, ...
+        except Exception as e:   # blocked, rate-limited, offline, out of memory...
             errors.append(f"{name}: {type(e).__name__}")
     LAST_ONLINE_ERROR = "; ".join(errors)
     return None
@@ -107,7 +171,7 @@ def translate(odia_text: str, online_fallback: bool = False) -> str:
     if online_fallback:
         online = translate_online(odia_text)
         if online:
-            return f"{online} (machine translation, may contain errors)"
+            return f"{online} (machine translation via {LAST_ONLINE_ENGINE}, may contain errors)"
         return ("Translation unavailable (not in dictionary; online translation failed: "
                 f"{LAST_ONLINE_ERROR})")
 
