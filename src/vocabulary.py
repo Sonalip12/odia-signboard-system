@@ -31,28 +31,54 @@ SIGNBOARD_VOCAB = [
 ]
 
 
-def translate_online(odia_text: str, timeout: float = 15.0):
-    """Optional online fallback using Google Translate (via the
-    `deep-translator` package). Returns the English text, or None if the
-    package is missing, there is no internet, or the service fails, so the
-    caller can fall back safely."""
-    try:
-        from deep_translator import GoogleTranslator
-    except ImportError:
-        return None
+LAST_ONLINE_ERROR = None   # reason the last online attempt failed (for debugging)
 
+
+def _via_deep_translator(text, timeout):
+    from deep_translator import GoogleTranslator
     import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+        return ex.submit(
+            lambda: GoogleTranslator(source="or", target="en").translate(text)
+        ).result(timeout=timeout)
 
-    def _call():
-        return GoogleTranslator(source="or", target="en").translate(odia_text[:4500])
 
-    try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-            out = ex.submit(_call).result(timeout=timeout)
-    except Exception:
-        return None
-    out = (out or "").strip()
-    return out or None
+def _via_google_gtx(text, timeout):
+    """Direct call to Google's public web-translate endpoint (no extra
+    package needed). Used if deep-translator is missing or gets blocked."""
+    import requests
+    r = requests.post(
+        "https://translate.googleapis.com/translate_a/single",
+        params={"client": "gtx", "sl": "or", "tl": "en", "dt": "t"},
+        data={"q": text},
+        timeout=timeout,
+    )
+    r.raise_for_status()
+    data = r.json()
+    return "".join(seg[0] for seg in data[0] if seg and seg[0])
+
+
+def translate_online(odia_text: str, timeout: float = 15.0):
+    """Optional online fallback. Tries deep-translator first, then a direct
+    Google endpoint. Returns English text, or None if every route fails
+    (the reason is stored in LAST_ONLINE_ERROR)."""
+    global LAST_ONLINE_ERROR
+    LAST_ONLINE_ERROR = None
+    text = odia_text[:4500]
+    errors = []
+    for name, fn in (("deep-translator", _via_deep_translator),
+                     ("google-direct", _via_google_gtx)):
+        try:
+            out = (fn(text, timeout) or "").strip()
+            if out:
+                return out
+            errors.append(f"{name}: empty result")
+        except ImportError:
+            errors.append(f"{name}: package not installed")
+        except Exception as e:  # network blocked, rate-limited, timeout, ...
+            errors.append(f"{name}: {type(e).__name__}")
+    LAST_ONLINE_ERROR = "; ".join(errors)
+    return None
 
 
 def translate(odia_text: str, online_fallback: bool = False) -> str:
@@ -82,6 +108,7 @@ def translate(odia_text: str, online_fallback: bool = False) -> str:
         online = translate_online(odia_text)
         if online:
             return f"{online} (machine translation, may contain errors)"
-        return "Translation unavailable (not in dictionary and online translation failed)"
+        return ("Translation unavailable (not in dictionary; online translation failed: "
+                f"{LAST_ONLINE_ERROR})")
 
     return "Translation unavailable (text not recognized confidently)"
