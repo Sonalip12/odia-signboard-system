@@ -5,7 +5,7 @@ End-to-end pipeline: **degraded Odia signboard image → perspective correction
 
 Text-to-speech is intentionally **not implemented** (omitted per project scope).
 
-## Why a synthetic dataset?
+## Why do we need a synthetic dataset?
 
 No public, labeled dataset of real degraded Odia signboards exists. We
 generate one: common Odia signboard phrases (Hospital, Police Station,
